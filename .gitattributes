@@ -1,0 +1,7 @@
+# Keep binary deliverables byte-for-byte identical across platforms.
+*.pdf binary
+*.png binary
+*.docx binary
+*.jpg binary
+*.jpeg binary
+*.gif binary

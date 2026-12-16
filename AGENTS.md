@@ -99,6 +99,7 @@ brankas-cli/
 ├── requirements-dev.txt
 ├── pytest.ini
 ├── .env.example
+├── .gitattributes
 ├── .gitignore
 ├── README.md
 └── AGENTS.md
