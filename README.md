@@ -11,7 +11,8 @@ Informatics Engineering, Faculty of Engineering, University of Mataram.
 - **Student ID:** F1D02410031
 - **Repository:** <https://github.com/karimirim/brankas-cli>
 - **Final version:** `v1.0.0`
-- **Paper:** [`paper/FinalProject_F1D02410031.pdf`](paper/FinalProject_F1D02410031.pdf)
+- **Paper (PDF):** [`paper/FinalProject_F1D02410031.pdf`](paper/FinalProject_F1D02410031.pdf)
+- **Paper (editable DOCX):** [`paper/FinalProject_F1D02410031.docx`](paper/FinalProject_F1D02410031.docx)
 
 Status: implemented, tested, and documented. The last recorded run produced
 37 passed tests, 0 failed tests, and 1 platform-specific skip; see
@@ -369,15 +370,26 @@ contains the architecture diagram, the test results table, the benchmark
 table, the threat model summary, the requirements traceability table, and ten
 references.
 
-Regenerate it after running the tests and benchmark:
+An editable Word copy with the same text, tables, and figure is
+[`paper/FinalProject_F1D02410031.docx`](paper/FinalProject_F1D02410031.docx).
+Microsoft Word renders that DOCX as four pages on the recorded machine; the
+PDF remains the page-checked deliverable.
+
+Regenerate the PDF after running the tests and benchmark:
 
 ```powershell
 .\.venv\Scripts\python.exe -m scripts.build_paper
 ```
 
-The paper builder reads `results/junit.xml` and `results/benchmark.json` and
-fails when either file is missing. It also regenerates
-[`docs/architecture.png`](docs/architecture.png) and
+Regenerate the DOCX:
+```powershell
+.\.venv\Scripts\python.exe -m scripts.build_paper_docx
+```
+
+Both builders read `results/junit.xml` and `results/benchmark.json` and fail
+when either file is missing. The DOCX builder reuses the PDF builder's
+flowables, so both documents always carry identical content. They also
+regenerate [`docs/architecture.png`](docs/architecture.png) and
 [`results/test_results.md`](results/test_results.md).
 
 ## Limitations

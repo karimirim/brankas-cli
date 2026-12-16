@@ -287,6 +287,34 @@ def _load_junit(path: Path) -> tuple[dict[str, Any], dict[str, str]]:
     return totals, cases
 
 
+def load_evidence() -> tuple[dict[str, Any], dict[str, Any], dict[str, str]]:
+    """Load the recorded benchmark and pytest evidence.
+
+    Returns:
+        A tuple ``(benchmark, totals, cases)`` where ``benchmark`` is the decoded
+        ``results/benchmark.json`` document, ``totals`` holds the JUnit summary
+        counters, and ``cases`` maps every test name to its recorded status.
+
+    Raises:
+        FileNotFoundError: If ``results/junit.xml`` or ``results/benchmark.json``
+            is missing, meaning the tests or benchmark have not been run yet.
+    """
+    junit_path = RESULTS_DIR / "junit.xml"
+    benchmark_path = RESULTS_DIR / "benchmark.json"
+    if not junit_path.exists():
+        raise FileNotFoundError(
+            "results/junit.xml is missing; run pytest --junitxml=results/junit.xml"
+        )
+    if not benchmark_path.exists():
+        raise FileNotFoundError(
+            "results/benchmark.json is missing; run python -m scripts.run_benchmark"
+        )
+
+    benchmark = json.loads(benchmark_path.read_text(encoding="utf-8"))
+    totals, cases = _load_junit(junit_path)
+    return benchmark, totals, cases
+
+
 def _status_for(cases: dict[str, str], names: tuple[str, ...]) -> str:
     """Return Pass, Fail, or Missing for a group of test names."""
     statuses = []
@@ -1410,19 +1438,7 @@ def _draw_page_number(canvas: Any, doc: Any) -> None:
 
 def build_paper() -> Path:
     """Build the architecture image, test summary, and paper PDF."""
-    junit_path = RESULTS_DIR / "junit.xml"
-    benchmark_path = RESULTS_DIR / "benchmark.json"
-    if not junit_path.exists():
-        raise FileNotFoundError(
-            "results/junit.xml is missing; run pytest --junitxml=results/junit.xml"
-        )
-    if not benchmark_path.exists():
-        raise FileNotFoundError(
-            "results/benchmark.json is missing; run python -m scripts.run_benchmark"
-        )
-
-    benchmark = json.loads(benchmark_path.read_text(encoding="utf-8"))
-    totals, cases = _load_junit(junit_path)
+    benchmark, totals, cases = load_evidence()
     _write_test_summary(totals, cases, benchmark)
 
     DOCS_DIR.mkdir(parents=True, exist_ok=True)

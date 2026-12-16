@@ -28,6 +28,7 @@ coverage.xml
 !.env.example
 *.vault
 *.docx
+!paper/FinalProject_F1D02410031.docx
 
 # Generated paper previews
 paper/preview/

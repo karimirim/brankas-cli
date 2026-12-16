@@ -76,6 +76,7 @@ brankas-cli/
 ├── scripts/
 │   ├── __init__.py
 │   ├── build_paper.py
+│   ├── build_paper_docx.py
 │   ├── generate_examples.py
 │   └── run_benchmark.py
 ├── results/
@@ -164,6 +165,12 @@ Build the architecture image, test summary, and four-page paper PDF:
 .\.venv\Scripts\python.exe -m scripts.build_paper
 ```
 
+Build the editable Word copy of the paper:
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.build_paper_docx
+```
+
 Check the CLI help:
 
 ```powershell
@@ -221,11 +228,17 @@ Do not commit the resulting `*.vault` file.
 
 ## Paper and evidence
 
-- The paper is `paper/FinalProject_F1D02410031.pdf`.
+- The paper is `paper/FinalProject_F1D02410031.pdf`; the editable Word mirror
+  is `paper/FinalProject_F1D02410031.docx`.
 - The architecture diagram is `docs/architecture.png`.
 - The test evidence is under `results/`.
 - The paper builder is `scripts/build_paper.py` and uses ReportLab, Pillow, and
   pypdf from `requirements-dev.txt`.
+- The DOCX builder is `scripts/build_paper_docx.py` and uses `python-docx`. It
+  walks the same ReportLab flowables as the PDF builder, so both documents
+  carry identical text, tables, and figure. Microsoft Word renders the DOCX as
+  four pages on the recorded machine; the PDF remains the page-checked
+  deliverable.
 - If the paper page count changes, verify it is exactly four pages and review
   the rendered pages before committing.
 - References in the paper must remain real standards, RFCs, or published
