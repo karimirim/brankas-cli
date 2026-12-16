@@ -7,27 +7,57 @@ The CLI exposes exactly four subcommands:
 * ``get``  - retrieve one credential entry.
 * ``list`` - list stored service names.
 
-This module only wires ``argparse`` to command handlers. The handlers raise
-``NotImplementedError`` in the scaffold, and :func:`main` turns that into a
-clear message and a non-zero exit status. Cryptographic and file-format logic
-belongs in :mod:`src.crypto` and :mod:`src.vault`, not here.
+Argument parsing and user-facing error handling live here. Cryptographic and
+file-format logic lives in :mod:`src.crypto` and :mod:`src.vault`.
 """
 
 from __future__ import annotations
 
 import argparse
+import getpass
 import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
 
 from src import __version__
-from src.vault import DEFAULT_VAULT_PATH, VaultError
+from src.vault import DEFAULT_VAULT_PATH, Vault, VaultError
+
+MIN_MASTER_PASSWORD_LENGTH = 12
 
 
 def default_vault_path() -> Path:
     """Return the vault path from ``BRANKAS_VAULT`` or the default path."""
-    return Path(os.environ.get("BRANKAS_VAULT", str(DEFAULT_VAULT_PATH)))
+    configured = os.environ.get("BRANKAS_VAULT", "").strip()
+    return Path(configured) if configured else DEFAULT_VAULT_PATH
+
+
+def _prompt_master_password(*, confirm: bool) -> str:
+    """Read and validate a master password without echoing it."""
+    password = getpass.getpass("Master password: ")
+    if password == "":
+        raise ValueError("master password must not be empty")
+    if len(password) < MIN_MASTER_PASSWORD_LENGTH:
+        raise ValueError(
+            "master password must be at least "
+            f"{MIN_MASTER_PASSWORD_LENGTH} characters"
+        )
+    if confirm:
+        confirmation = getpass.getpass("Confirm master password: ")
+        if password != confirmation:
+            raise ValueError("master passwords do not match")
+    return password
+
+
+def _prompt_entry_password() -> str:
+    """Read and confirm a credential password without echoing it."""
+    password = getpass.getpass("Entry password: ")
+    if password == "":
+        raise ValueError("entry password must not be empty")
+    confirmation = getpass.getpass("Confirm entry password: ")
+    if password != confirmation:
+        raise ValueError("entry passwords do not match")
+    return password
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -131,52 +161,47 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def cmd_init(args: argparse.Namespace) -> int:
-    """Handle ``brankas init``.
-
-    Args:
-        args: Parsed arguments containing ``vault``.
-
-    Returns:
-        Process exit code zero on success.
-    """
-    raise NotImplementedError("The init command is not implemented yet.")
+    """Handle ``brankas init``."""
+    if args.vault.exists():
+        raise FileExistsError(f"vault already exists: {args.vault}")
+    master_password = _prompt_master_password(confirm=True)
+    Vault.create(args.vault, master_password)
+    print(f"Vault created: {args.vault}")
+    return 0
 
 
 def cmd_add(args: argparse.Namespace) -> int:
-    """Handle ``brankas add``.
-
-    Args:
-        args: Parsed arguments containing ``vault``, ``service``, and
-            ``username``. The entry password is requested interactively.
-
-    Returns:
-        Process exit code zero on success.
-    """
-    raise NotImplementedError("The add command is not implemented yet.")
+    """Handle ``brankas add``."""
+    master_password = _prompt_master_password(confirm=False)
+    session = Vault.open(args.vault, master_password)
+    entry_password = _prompt_entry_password()
+    session.add_entry(args.service, args.username, entry_password)
+    print(f"Entry saved for: {args.service.strip()}")
+    return 0
 
 
 def cmd_get(args: argparse.Namespace) -> int:
-    """Handle ``brankas get``.
-
-    Args:
-        args: Parsed arguments containing ``vault`` and ``service``.
-
-    Returns:
-        Process exit code zero on success.
-    """
-    raise NotImplementedError("The get command is not implemented yet.")
+    """Handle ``brankas get``."""
+    master_password = _prompt_master_password(confirm=False)
+    session = Vault.open(args.vault, master_password)
+    entry = session.get_entry(args.service)
+    print(f"Service: {entry.service}")
+    print(f"Username: {entry.username}")
+    print(f"Password: {entry.password}")
+    return 0
 
 
 def cmd_list(args: argparse.Namespace) -> int:
-    """Handle ``brankas list``.
-
-    Args:
-        args: Parsed arguments containing ``vault``.
-
-    Returns:
-        Process exit code zero on success.
-    """
-    raise NotImplementedError("The list command is not implemented yet.")
+    """Handle ``brankas list``."""
+    master_password = _prompt_master_password(confirm=False)
+    session = Vault.open(args.vault, master_password)
+    services = session.list_services()
+    if not services:
+        print("Vault is empty.")
+        return 0
+    for service in services:
+        print(service)
+    return 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -187,20 +212,23 @@ def main(argv: Sequence[str] | None = None) -> int:
             ``sys.argv[1:]``.
 
     Returns:
-        Process exit code: zero on success, one for a vault error, two for
-        usage or unimplemented operations, and 130 when interrupted.
+        Process exit code: zero on success, one for a vault or file error, two
+        for input or usage errors, and 130 when interrupted.
     """
     parser = build_parser()
     args = parser.parse_args(argv)
 
     try:
         return int(args.handler(args))
-    except NotImplementedError as exc:
-        print(f"brankas: {exc}", file=sys.stderr)
-        return 2
     except VaultError as exc:
         print(f"brankas: {exc}", file=sys.stderr)
         return 1
+    except OSError as exc:
+        print(f"brankas: {exc}", file=sys.stderr)
+        return 1
+    except ValueError as exc:
+        print(f"brankas: {exc}", file=sys.stderr)
+        return 2
     except KeyboardInterrupt:
         print("\nbrankas: interrupted", file=sys.stderr)
         return 130

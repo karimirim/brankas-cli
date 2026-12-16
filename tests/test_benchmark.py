@@ -1,46 +1,58 @@
-"""Performance test placeholders for Brankas CLI.
+"""Performance and primitive tests for Brankas CLI.
 
-The RTM asks for benchmarks with comparable parameters and recorded testing
-conditions. This file defines the intended KDF benchmark. It is skipped until
-the implementation exists, and it must never contain invented measurements.
+The full benchmark is run separately with ``python -m scripts.run_benchmark``.
+These tests keep the suite fast while still exercising the KDF and AEAD paths
+with real library calls. No timing threshold is asserted because the measured
+values depend on the machine.
 """
 
 from __future__ import annotations
 
-import platform
+import os
 import time
-
-import pytest
 
 from src import crypto
 
-pytestmark = pytest.mark.skip(reason="not implemented yet")
 
-MASTER_PASSWORD = "dummy-master-password"
-REPETITIONS = 5
-
-
-def test_argon2id_kdf_benchmark() -> None:
-    """Measure KDF time with fixed parameters and record the environment.
-
-    The real test should store the Python version, operating system, CPU
-    information, Argon2id parameters, repetition count, and measured durations
-    in ``results/``. Report only values produced by an actual run.
-    """
+def test_argon2id_kdf_smoke_benchmark() -> None:
+    """Argon2id runs with explicit parameters and returns a 32-byte key."""
     salt = crypto.generate_salt()
+    repetitions = 3
 
     started = time.perf_counter()
-    for _ in range(REPETITIONS):
-        crypto.derive_master_key(MASTER_PASSWORD, salt)
+    key = b""
+    for _ in range(repetitions):
+        key = crypto.derive_master_key(
+            "dummy-master-password-2026",
+            salt,
+            time_cost=1,
+            memory_cost_kib=8192,
+            parallelism=1,
+        )
     elapsed = time.perf_counter() - started
 
-    evidence = {
-        "python": platform.python_version(),
-        "platform": platform.platform(),
-        "processor": platform.processor(),
-        "repetitions": REPETITIONS,
-        "elapsed_seconds": elapsed,
+    assert len(key) == crypto.KEY_SIZE
+    assert elapsed > 0
+
+
+def test_aes_gcm_large_payload_round_trip() -> None:
+    """AES-GCM handles a larger payload and returns it unchanged."""
+    key = os.urandom(crypto.KEY_SIZE)
+    plaintext = os.urandom(1024 * 1024)
+
+    blob = crypto.encrypt(key, plaintext)
+    recovered = crypto.decrypt(key, blob)
+
+    assert recovered == plaintext
+    assert len(blob.ciphertext) == len(plaintext) + crypto.GCM_TAG_SIZE
+
+
+def test_encrypt_uses_unique_nonces() -> None:
+    """Repeated encryptions with one key must not reuse a nonce."""
+    key = os.urandom(crypto.KEY_SIZE)
+    nonces = {
+        crypto.encrypt(key, b"dummy payload").nonce
+        for _ in range(64)
     }
 
-    # A benchmark records evidence; it does not invent a pass/fail threshold.
-    assert evidence["elapsed_seconds"] > 0
+    assert len(nonces) == 64

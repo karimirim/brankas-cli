@@ -1,32 +1,50 @@
 """Cryptographic primitives used by Brankas CLI.
 
-This module is intentionally limited to trusted library calls:
+The module deliberately wraps trusted library implementations instead of
+implementing cryptographic algorithms:
 
 * Argon2id (``argon2-cffi``) derives the 256-bit master key from the master
   password and a random per-vault salt.
 * AES-256-GCM (``cryptography``) provides confidentiality and authenticity.
-* HMAC-SHA256 (``cryptography``) provides a keyed vault fingerprint.
+* HMAC-SHA256 (``cryptography``/``hashlib``) provides a keyed vault
+  fingerprint.
 
-No cryptographic algorithm is implemented from scratch. The functions below
-are signatures and contracts for the implementation phase; their bodies raise
-``NotImplementedError`` in the scaffold.
+Security rules for callers:
 
-Security notes for the implementation phase:
-
-* A fresh, unpredictable 96-bit nonce must be generated for every encryption.
-* The master password, derived key, and plaintext entries must never be written
-  to disk or included in log messages.
-* Authentication failures must be reported without revealing whether the
-  password, ciphertext, or tag was wrong.
+* Use a fresh, unpredictable 96-bit nonce for every AES-GCM encryption.
+* Never write the master password, derived key, or plaintext entries to disk
+  or to logs.
+* Treat authentication failures uniformly; do not reveal whether the password,
+  ciphertext, tag, or header was the failing input.
 """
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import os
+import secrets
 from dataclasses import dataclass
 
-def _env_int(name: str, default: int) -> int:
-    """Read a positive integer environment variable with a clear error."""
+from argon2.low_level import Type, hash_secret_raw
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+SALT_SIZE = 16
+KEY_SIZE = 32
+NONCE_SIZE = 12
+GCM_TAG_SIZE = 16
+
+MIN_TIME_COST = 1
+MAX_TIME_COST = 10
+MIN_MEMORY_COST_KIB = 8 * 1024
+MAX_MEMORY_COST_KIB = 1024 * 1024
+MIN_PARALLELISM = 1
+MAX_PARALLELISM = 16
+
+
+def _env_int(name: str, default: int, minimum: int, maximum: int) -> int:
+    """Read a bounded integer environment variable with a clear error."""
     raw = os.environ.get(name)
     if raw is None or raw == "":
         return default
@@ -34,21 +52,28 @@ def _env_int(name: str, default: int) -> int:
         value = int(raw)
     except ValueError as exc:
         raise ValueError(f"{name} must be an integer, got {raw!r}") from exc
-    if value <= 0:
-        raise ValueError(f"{name} must be positive, got {value}")
+    if not minimum <= value <= maximum:
+        raise ValueError(
+            f"{name} must be between {minimum} and {maximum}, got {value}"
+        )
     return value
 
 
 # Argon2id parameters. These are initial defaults and must be validated with a
 # real benchmark on the target machine before being reported as final values.
-ARGON2_TIME_COST = _env_int("BRANKAS_ARGON2_TIME_COST", 3)
-ARGON2_MEMORY_COST_KIB = _env_int("BRANKAS_ARGON2_MEMORY_COST_KIB", 65536)
-ARGON2_PARALLELISM = _env_int("BRANKAS_ARGON2_PARALLELISM", 4)
-
-SALT_SIZE = 16
-KEY_SIZE = 32
-NONCE_SIZE = 12
-GCM_TAG_SIZE = 16
+ARGON2_TIME_COST = _env_int("BRANKAS_ARGON2_TIME_COST", 3, MIN_TIME_COST, MAX_TIME_COST)
+ARGON2_MEMORY_COST_KIB = _env_int(
+    "BRANKAS_ARGON2_MEMORY_COST_KIB",
+    65536,
+    MIN_MEMORY_COST_KIB,
+    MAX_MEMORY_COST_KIB,
+)
+ARGON2_PARALLELISM = _env_int(
+    "BRANKAS_ARGON2_PARALLELISM",
+    4,
+    MIN_PARALLELISM,
+    MAX_PARALLELISM,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,6 +89,45 @@ class EncryptedBlob:
     ciphertext: bytes
 
 
+def _validate_key(key: bytes) -> None:
+    """Raise ``ValueError`` unless ``key`` is a 32-byte AES-256 key."""
+    if not isinstance(key, bytes):
+        raise TypeError("key must be bytes")
+    if len(key) != KEY_SIZE:
+        raise ValueError(f"key must be exactly {KEY_SIZE} bytes")
+
+
+def _validate_associated_data(associated_data: bytes | None) -> None:
+    """Raise ``TypeError`` for invalid associated data."""
+    if associated_data is not None and not isinstance(associated_data, bytes):
+        raise TypeError("associated_data must be bytes or None")
+
+
+def _validate_argon2_parameters(
+    time_cost: int,
+    memory_cost_kib: int,
+    parallelism: int,
+) -> None:
+    """Validate Argon2id parameters to avoid accidental resource exhaustion."""
+    checks = (
+        ("time_cost", time_cost, MIN_TIME_COST, MAX_TIME_COST),
+        (
+            "memory_cost_kib",
+            memory_cost_kib,
+            MIN_MEMORY_COST_KIB,
+            MAX_MEMORY_COST_KIB,
+        ),
+        ("parallelism", parallelism, MIN_PARALLELISM, MAX_PARALLELISM),
+    )
+    for name, value, minimum, maximum in checks:
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise TypeError(f"{name} must be an integer")
+        if not minimum <= value <= maximum:
+            raise ValueError(
+                f"{name} must be between {minimum} and {maximum}, got {value}"
+            )
+
+
 def generate_salt(length: int = SALT_SIZE) -> bytes:
     """Return a cryptographically secure random salt of ``length`` bytes.
 
@@ -71,9 +135,14 @@ def generate_salt(length: int = SALT_SIZE) -> bytes:
         length: Number of random bytes to generate. Must be positive.
 
     Raises:
+        TypeError: If ``length`` is not an integer.
         ValueError: If ``length`` is not positive.
     """
-    raise NotImplementedError("Salt generation is not implemented yet.")
+    if isinstance(length, bool) or not isinstance(length, int):
+        raise TypeError("length must be an integer")
+    if length <= 0:
+        raise ValueError("length must be positive")
+    return secrets.token_bytes(length)
 
 
 def derive_master_key(
@@ -97,9 +166,30 @@ def derive_master_key(
         A 32-byte key suitable for AES-256-GCM and HMAC-SHA256.
 
     Raises:
+        TypeError: If an argument has the wrong type.
         ValueError: If the password, salt, or parameters are invalid.
     """
-    raise NotImplementedError("Argon2id key derivation is not implemented yet.")
+    if not isinstance(master_password, str):
+        raise TypeError("master_password must be a string")
+    if master_password == "":
+        raise ValueError("master_password must not be empty")
+    if not isinstance(salt, bytes):
+        raise TypeError("salt must be bytes")
+    if not SALT_SIZE <= len(salt) <= 64:
+        raise ValueError(
+            f"salt must be between {SALT_SIZE} and 64 bytes, got {len(salt)}"
+        )
+    _validate_argon2_parameters(time_cost, memory_cost_kib, parallelism)
+
+    return hash_secret_raw(
+        secret=master_password.encode("utf-8"),
+        salt=salt,
+        time_cost=time_cost,
+        memory_cost=memory_cost_kib,
+        parallelism=parallelism,
+        hash_len=KEY_SIZE,
+        type=Type.ID,
+    )
 
 
 def encrypt(
@@ -120,9 +210,17 @@ def encrypt(
         The random nonce and the ciphertext (with its authentication tag).
 
     Raises:
+        TypeError: If an argument has the wrong type.
         ValueError: If ``key`` does not have length :data:`KEY_SIZE`.
     """
-    raise NotImplementedError("AES-256-GCM encryption is not implemented yet.")
+    _validate_key(key)
+    if not isinstance(plaintext, bytes):
+        raise TypeError("plaintext must be bytes")
+    _validate_associated_data(associated_data)
+
+    nonce = secrets.token_bytes(NONCE_SIZE)
+    ciphertext = AESGCM(key).encrypt(nonce, plaintext, associated_data)
+    return EncryptedBlob(nonce=nonce, ciphertext=ciphertext)
 
 
 def decrypt(
@@ -142,12 +240,26 @@ def decrypt(
         The original plaintext bytes.
 
     Raises:
+        TypeError: If an argument has the wrong type.
         ValueError: If ``key``, ``blob.nonce``, or ``blob.ciphertext`` has an
             invalid length.
         cryptography.exceptions.InvalidTag: If authentication fails because
             the key, ciphertext, nonce, tag, or associated data is wrong.
     """
-    raise NotImplementedError("AES-256-GCM decryption is not implemented yet.")
+    _validate_key(key)
+    if not isinstance(blob, EncryptedBlob):
+        raise TypeError("blob must be an EncryptedBlob")
+    if not isinstance(blob.nonce, bytes):
+        raise TypeError("blob.nonce must be bytes")
+    if len(blob.nonce) != NONCE_SIZE:
+        raise ValueError(f"nonce must be exactly {NONCE_SIZE} bytes")
+    if not isinstance(blob.ciphertext, bytes):
+        raise TypeError("blob.ciphertext must be bytes")
+    if len(blob.ciphertext) < GCM_TAG_SIZE:
+        raise ValueError(f"ciphertext must include a {GCM_TAG_SIZE}-byte tag")
+    _validate_associated_data(associated_data)
+
+    return AESGCM(key).decrypt(blob.nonce, blob.ciphertext, associated_data)
 
 
 def compute_fingerprint(key: bytes, payload: bytes) -> bytes:
@@ -162,8 +274,15 @@ def compute_fingerprint(key: bytes, payload: bytes) -> bytes:
 
     Returns:
         The 32-byte HMAC-SHA256 digest.
+
+    Raises:
+        TypeError: If an argument has the wrong type.
+        ValueError: If ``key`` does not have length :data:`KEY_SIZE`.
     """
-    raise NotImplementedError("HMAC-SHA256 fingerprinting is not implemented yet.")
+    _validate_key(key)
+    if not isinstance(payload, bytes):
+        raise TypeError("payload must be bytes")
+    return hmac.new(key, payload, hashlib.sha256).digest()
 
 
 def fingerprints_match(expected: bytes, actual: bytes) -> bool:
@@ -176,4 +295,24 @@ def fingerprints_match(expected: bytes, actual: bytes) -> bool:
     Returns:
         ``True`` only when both fingerprints are identical.
     """
-    raise NotImplementedError("Fingerprint comparison is not implemented yet.")
+    if not isinstance(expected, bytes) or not isinstance(actual, bytes):
+        raise TypeError("fingerprints must be bytes")
+    return hmac.compare_digest(expected, actual)
+
+
+__all__ = [
+    "ARGON2_MEMORY_COST_KIB",
+    "ARGON2_PARALLELISM",
+    "ARGON2_TIME_COST",
+    "EncryptedBlob",
+    "GCM_TAG_SIZE",
+    "KEY_SIZE",
+    "NONCE_SIZE",
+    "SALT_SIZE",
+    "compute_fingerprint",
+    "decrypt",
+    "derive_master_key",
+    "encrypt",
+    "fingerprints_match",
+    "generate_salt",
+]
