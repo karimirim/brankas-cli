@@ -7,10 +7,16 @@
 Individual final project for the Cryptography and Information Security course,
 Informatics Engineering, Faculty of Engineering, University of Mataram.
 
-Current repository status: **scaffold only**. The command interface, module
-boundaries, test placeholders, and documentation structure exist. Cryptographic
-and vault operations are not implemented yet, so the commands currently exit
-with a clear "not implemented yet" message.
+- **Student:** Abdurrahman Karim (Meep)
+- **Student ID:** F1D02410031
+- **Repository:** <https://github.com/karimirim/brankas-cli>
+- **Final version:** `v1.0.0`
+- **Paper:** [`paper/FinalProject_F1D02410031.pdf`](paper/FinalProject_F1D02410031.pdf)
+
+Status: implemented, tested, and documented. The last recorded run produced
+37 passed tests, 0 failed tests, and 1 platform-specific skip; see
+[`results/test_results.md`](results/test_results.md) and
+[`results/pytest.txt`](results/pytest.txt).
 
 ## Objectives
 
@@ -33,48 +39,61 @@ The project scope is limited to four commands:
 - `get` - retrieve the username and password for one service.
 - `list` - list the stored service names.
 
-Planned security properties:
+Implemented security properties:
 
 - Credential entries are never written to disk in plaintext.
 - AES-256-GCM authenticates the encrypted payload, so modified ciphertext or
   authentication tags are rejected.
 - Argon2id derives the encryption key from the master password and a random
   per-vault salt.
-- An HMAC-SHA256 fingerprint provides a keyed integrity check stored with the
-  vault.
-- The master password is requested interactively and is never stored.
-- Each encryption uses a fresh random nonce.
+- An HMAC-SHA256 fingerprint provides a keyed integrity check and an early
+  password check before decryption.
+- The master password is requested interactively and is never stored or placed
+  in a shell argument.
+- Each save uses a fresh random 96-bit nonce.
+- The canonical public header is authenticated as AES-GCM associated data.
+- Vault writes are atomic: a temporary file is written, flushed, and replaced.
+- Vault files receive restrictive POSIX permissions where the platform
+  supports them.
+- The CLI enforces a minimum master-password length of 12 characters and
+  confirms new passwords.
+- The parser rejects duplicate JSON keys, unknown fields, invalid Base64,
+  unsupported versions, oversized files, and unreasonable KDF parameters.
 
 Features outside this scope, such as synchronization, password generation,
-browser integration, import/export, and multiple users, are intentionally not
-part of the project.
+browser integration, import/export, multiple users, and recovery, are
+intentionally not part of the project.
 
 ## Algorithms
 
-| Purpose | Algorithm | Library | Intended use |
+| Purpose | Algorithm | Library | Use |
 | --- | --- | --- | --- |
 | Key derivation | Argon2id | `argon2-cffi` | Derive a 256-bit key from the master password and a random salt. |
 | Confidentiality and authenticity | AES-256-GCM | `cryptography` | Encrypt the serialized credential payload and authenticate it. |
-| Integrity and fingerprint | HMAC-SHA256 | `cryptography` | Compute a keyed fingerprint of the vault payload. |
+| Integrity and fingerprint | HMAC-SHA256 | `cryptography` / `hashlib` | Compute a keyed fingerprint over the authenticated header, nonce, and ciphertext. |
 
 No cryptographic algorithm is implemented from scratch. The project relies on
 the trusted implementations provided by the two libraries above.
 
-Initial parameter choices (to be validated by a real benchmark before final
-submission):
+Final parameters and measured behavior:
 
-| Parameter | Initial value |
+| Parameter | Value |
 | --- | --- |
 | Argon2id time cost | `3` |
 | Argon2id memory cost | `65536` KiB (64 MiB) |
 | Argon2id parallelism | `4` |
-| Salt length | 16 bytes |
+| Salt length | 16 random bytes per vault |
 | Derived key length | 32 bytes |
-| GCM nonce length | 12 bytes |
+| GCM nonce length | 12 random bytes per save |
 | GCM tag length | 16 bytes |
+| Fingerprint | HMAC-SHA256, 32 bytes |
+| AAD | Canonical JSON of the version and KDF header |
 
-Benchmark results and final parameter justification are **TBD** and will only
-be added from an actual run.
+The measured Argon2id mean derivation time was **111.134 ms** (minimum
+98.861 ms, maximum 129.099 ms) over 10 repetitions on the recorded machine.
+The full benchmark is in [`results/benchmark.md`](results/benchmark.md) and
+[`results/benchmark.json`](results/benchmark.json). These are measurements, not
+guaranteed thresholds for other hardware.
 
 ## Architecture
 
@@ -83,15 +102,17 @@ and cryptographic operations remain independent:
 
 | Path | Responsibility |
 | --- | --- |
-| `src/cli.py` | Define the `argparse` interface, dispatch commands, and translate errors into exit codes. |
-| `src/vault.py` | Define the versioned vault format, unlock and save operations, entry handling, and vault-specific exceptions. |
+| `src/cli.py` | Define the `argparse` interface, prompt for passwords, dispatch commands, and translate errors into exit codes. |
+| `src/vault.py` | Define the versioned vault format, authenticate and decrypt, handle entries, perform atomic writes, and expose vault exceptions. |
 | `src/crypto.py` | Wrap Argon2id, AES-256-GCM, and HMAC-SHA256 calls with clear contracts. |
-| `tests/` | Functional, negative, and performance test placeholders. |
-| `docs/` | Architecture diagrams and supporting documentation. |
+| `tests/` | Functional, negative, and primitive/benchmark tests. |
+| `docs/` | Architecture, threat model, test plan, and the rendered diagram. |
 | `results/` | Evidence from real test and benchmark runs. |
-| `examples/` | Sample inputs and outputs, with no real credentials. |
+| `examples/` | A generated sample CLI session with dummy credentials. |
+| `scripts/` | Benchmark, example, and paper-generation scripts. |
+| `paper/` | The four-page conference paper PDF. |
 
-Planned data flow:
+Data flow:
 
 1. The user enters the master password.
 2. A random salt is read from the vault header (or created during `init`).
@@ -99,29 +120,34 @@ Planned data flow:
 4. During save, the credential entries are serialized, encrypted with
    AES-256-GCM using a fresh nonce, and accompanied by an HMAC-SHA256
    fingerprint. The document is written atomically.
-5. During unlock, the key is derived again, the fingerprint is verified, and
-   the AES-GCM payload is decrypted and authenticated.
-6. Any wrong password, modified ciphertext, modified tag, or malformed vault is
-   rejected with a clear error.
+5. During unlock, the key is derived again, the fingerprint is verified in
+   constant time, and the AES-GCM payload is decrypted and authenticated.
+6. Any wrong password, modified ciphertext, modified tag, modified header, or
+   malformed vault is rejected before plaintext is returned.
 
-Planned threat model:
+Threat model summary:
 
 - **Protected against:** an attacker who obtains a copy of the vault file but
   does not know the master password; undetected modification of the encrypted
-  payload; casual inspection of local files.
+  payload or public header; casual inspection of local files.
 - **Not protected against:** malware, keyloggers, memory inspection, a
-  compromised operating system, shoulder surfing, or a weak master password.
+  compromised operating system, shoulder surfing, terminal scrollback, or a
+  weak master password.
 - **Out of scope:** remote synchronization, multi-user access, recovery of a
   forgotten master password, and side-channel resistance claims.
 
-A detailed architecture diagram is **TBD** and will be placed under `docs/`.
+See [`docs/architecture.md`](docs/architecture.md) for the full design,
+[`docs/architecture.png`](docs/architecture.png) for the diagram, and
+[`docs/test-plan.md`](docs/test-plan.md) for the test matrix.
 
 ## Prerequisites
 
-- Python 3.10 or newer.
+- Python 3.10 or newer. The recorded environment used Python 3.14.3.
 - `pip`.
 - A terminal (PowerShell, Command Prompt, or a POSIX shell).
 - Git is optional and only needed to clone or version the repository.
+- Optional for regenerating the paper: the packages in
+  `requirements-dev.txt` (`Pillow`, `reportlab`, `pypdf`).
 
 No network service, database server, or cloud account is required.
 
@@ -152,6 +178,13 @@ If the `python` command opens the Microsoft Store alias on Windows, use `py`
 instead. The project can also be run without activating the environment by
 calling `.venv\Scripts\python.exe` directly.
 
+To regenerate the paper and its supporting image, install the development
+dependencies as well:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+```
+
 ## Configuration
 
 The CLI reads configuration from environment variables. `.env.example` lists
@@ -162,9 +195,14 @@ CLI.
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `BRANKAS_VAULT` | `./brankas.vault` | Default vault path. |
-| `BRANKAS_ARGON2_TIME_COST` | `3` | Argon2id iteration count. |
-| `BRANKAS_ARGON2_MEMORY_COST_KIB` | `65536` | Argon2id memory cost in KiB. |
-| `BRANKAS_ARGON2_PARALLELISM` | `4` | Argon2id parallelism. |
+| `BRANKAS_ARGON2_TIME_COST` | `3` | Argon2id iteration count for new vaults. |
+| `BRANKAS_ARGON2_MEMORY_COST_KIB` | `65536` | Argon2id memory cost in KiB for new vaults. |
+| `BRANKAS_ARGON2_PARALLELISM` | `4` | Argon2id parallelism for new vaults. |
+
+The Argon2id variables are read when the `src.crypto` module is imported. The
+parameters are stored in each vault header, so changing the environment later
+does not silently change an existing vault. The accepted bounds are
+`time_cost` 1-10, `memory_cost_kib` 8192-1048576, and `parallelism` 1-16.
 
 The master password is deliberately not a configuration variable. It is
 entered interactively and is never stored in the repository, a `.env` file, or
@@ -174,10 +212,6 @@ the vault.
 keys, tokens, or personal data.
 
 ## User Manual
-
-The intended command interface is shown below. Because this repository is
-currently a scaffold, each command parses its arguments but exits with a
-"not implemented yet" message until the implementation is completed.
 
 Show the available commands:
 
@@ -191,14 +225,18 @@ Create a new vault:
 python -m src.cli init --vault ./brankas.vault
 ```
 
+The CLI asks for the master password twice. It must contain at least 12
+characters. `init` refuses to overwrite an existing vault.
+
 Add or replace an entry:
 
 ```bash
 python -m src.cli add --vault ./brankas.vault --service github --username meep
 ```
 
-The master password and the entry password are requested interactively. Do not
-put real passwords in shell arguments or shell history.
+The CLI asks for the master password and then for the entry password twice.
+Do not put real passwords in shell arguments or shell history. Adding an
+existing service replaces that service's stored username and password.
 
 Retrieve one entry:
 
@@ -206,47 +244,141 @@ Retrieve one entry:
 python -m src.cli get --vault ./brankas.vault --service github
 ```
 
+`get` prints the service, username, and password to standard output. Run it in
+a private terminal; the password can be visible in terminal scrollback.
+
 List stored service names:
 
 ```bash
 python -m src.cli list --vault ./brankas.vault
 ```
 
+If the vault is empty, `list` prints `Vault is empty.` Service names are
+printed in sorted order after successful authentication.
+
 Exit codes:
 
 | Code | Meaning |
 | --- | --- |
 | `0` | Success. |
-| `1` | Vault or authentication error. |
-| `2` | Usage error or operation not implemented yet. |
+| `1` | Vault, authentication, format, or file error. |
+| `2` | Invalid input, password policy failure, or mismatched confirmation. |
 | `130` | Interrupted by the user. |
 
-Adding an existing service replaces that service's stored username and
-password. The exact terminal output of each command is **TBD** until the
-implementation is completed and tested; no output is fabricated here.
+A generated transcript with dummy credentials is available in
+[`examples/sample_session.md`](examples/sample_session.md). It was produced by
+`python -m scripts.generate_examples`; the temporary vault was deleted after
+the run.
 
 ## Testing
 
 Run the test suite from the repository root:
 
-```bash
-pytest
+```powershell
+.\.venv\Scripts\pytest.exe -q
 ```
 
-The test files cover the following intended scenarios:
+To regenerate the JUnit and text evidence used by the paper:
 
-- `tests/test_functional.py` - normal vault creation, storing and retrieving an
-  entry, listing services, and the required command interface.
+```powershell
+.\.venv\Scripts\pytest.exe -q --junitxml=results\junit.xml 2>&1 |
+    Tee-Object -FilePath results\pytest.txt
+```
+
+Recorded result from the final run:
+
+| Metric | Value |
+| --- | --- |
+| Total test cases | 38 |
+| Passed | 37 |
+| Failed | 0 |
+| Errors | 0 |
+| Skipped | 1 |
+| Recorded pytest time | 5.849 s |
+
+The skipped test is `test_vault_file_permissions_are_restrictive`. It is
+skipped on Windows because POSIX permission bits are not available there; it
+is not an unimplemented placeholder. The same test runs on POSIX systems.
+
+The test files cover:
+
+- `tests/test_functional.py` - vault creation, storing and retrieving entries,
+  listing services, fresh nonces, no plaintext in the vault file, deterministic
+  key derivation, AES-GCM round trips, and the four-command CLI.
 - `tests/test_negative.py` - wrong master password, modified ciphertext,
-  modified authentication tag, modified fingerprint, missing vault, and
-  missing entry.
-- `tests/test_benchmark.py` - KDF timing with fixed parameters and repetitions,
-  including recorded environment details.
+  modified authentication tag, modified fingerprint, modified header, modified
+  salt, malformed JSON, unsupported versions, duplicate JSON keys, invalid
+  Base64, unreasonable KDF parameters, missing vault, missing entry, invalid
+  input, and CLI error behavior.
+- `tests/test_benchmark.py` - Argon2id execution, a 1 MiB AES-GCM round trip,
+  and nonce uniqueness.
 
-All tests are currently placeholders skipped with the reason
-`not implemented yet`. Actual results, benchmark values, and the test
-environment are **TBD**. Only output from a real run will be recorded under
-`results/`.
+Actual evidence:
+
+- [`results/pytest.txt`](results/pytest.txt) - captured pytest output.
+- [`results/junit.xml`](results/junit.xml) - JUnit XML used to build the paper.
+- [`results/test_results.md`](results/test_results.md) - human-readable summary.
+- [`docs/test-plan.md`](docs/test-plan.md) - test matrix and reproduction steps.
+
+## Results
+
+### Benchmark
+
+The full benchmark is produced by:
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.run_benchmark
+```
+
+Recorded environment: Windows 11, Intel Core i5-12500H (12 cores / 16 logical
+processors), Python 3.14.3, cryptography 51.0.1, argon2-cffi 25.1.0.
+
+Argon2id with `time_cost=3`, `memory_cost_kib=65536`, `parallelism=4`:
+
+| Statistic | Value |
+| --- | --- |
+| Repetitions | 10 |
+| Minimum | 98.861 ms |
+| Median | 108.672 ms |
+| Mean | 111.134 ms |
+| Maximum | 129.099 ms |
+
+AES-256-GCM:
+
+| Payload | Repetitions | Encrypt mean | Decrypt mean | Encrypt throughput | Decrypt throughput |
+| --- | --- | --- | --- | --- | --- |
+| 1 KiB | 200 | 0.010 ms | 0.007 ms | 105.9 MB/s | 143.5 MB/s |
+| 10 KiB | 100 | 0.012 ms | 0.010 ms | 838.0 MB/s | 1052.6 MB/s |
+| 100 KiB | 50 | 0.056 ms | 0.048 ms | 1836.2 MB/s | 2124.3 MB/s |
+| 1 MiB | 20 | 1.041 ms | 1.119 ms | 1007.4 MB/s | 937.0 MB/s |
+
+MB/s uses 10^6 bytes per second. These values are specific to the recorded
+machine and run; they are not thresholds or guarantees.
+
+Evidence:
+
+- [`results/benchmark.json`](results/benchmark.json) - full samples and
+  environment.
+- [`results/benchmark.md`](results/benchmark.md) - human-readable report.
+
+### Paper
+
+The four-page conference paper is
+[`paper/FinalProject_F1D02410031.pdf`](paper/FinalProject_F1D02410031.pdf). It
+contains the architecture diagram, the test results table, the benchmark
+table, the threat model summary, the requirements traceability table, and ten
+references.
+
+Regenerate it after running the tests and benchmark:
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.build_paper
+```
+
+The paper builder reads `results/junit.xml` and `results/benchmark.json` and
+fails when either file is missing. It also regenerates
+[`docs/architecture.png`](docs/architecture.png) and
+[`results/test_results.md`](results/test_results.md).
 
 ## Limitations
 
@@ -258,13 +390,17 @@ environment are **TBD**. Only output from a real run will be recorded under
   cannot be decrypted.
 - Security depends on the strength of the master password and on the chosen
   Argon2id parameters.
+- The KDF parameters and salt are public by design; they are needed before the
+  key can be derived.
 - Python cannot guarantee secure erasure of secrets from process memory.
 - The design does not protect against a compromised host, malware, keyloggers,
-  screen capture, memory inspection, or physical access to an unlocked session.
+  screen capture, memory inspection, swap files, crash dumps, or physical
+  access to an unlocked session.
 - Secret values may be visible in the terminal when `get` prints them; the user
   is responsible for the surrounding environment.
-- The threat model, residual risks, and any benchmark-based parameter tuning
-  are **TBD** until the implementation and testing phases are complete.
+- POSIX permission bits are applied where supported. Windows ACLs are not
+  explicitly configured.
+- The implementation has not been independently audited.
 
 ## Student Name and ID
 
@@ -277,8 +413,8 @@ environment are **TBD**. Only output from a real run will be recorded under
 ## AI Assistance Disclosure
 
 Generative AI tools, including an OpenCode coding assistant, were used as an
-aid for repository scaffolding, documentation drafts, and code suggestions.
-The student reviewed the suggestions and remains responsible for all code,
-sources, and results. AI was not used to fabricate test results, benchmarks,
-or references. Any AI-assisted material will be verified and adapted before
-final submission.
+aid for repository scaffolding, documentation drafts, paper-generation scripts,
+and code suggestions. The student reviewed the implementation, ran the tests
+and benchmarks, and remains responsible for all code, sources, and results. AI
+was not used to fabricate test results, benchmark values, or references. All
+reported evidence comes from the runs recorded under `results/`.
